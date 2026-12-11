@@ -1,0 +1,4 @@
+# 仓库内统一 LF；批处理文件保留 CRLF 以便 cmd.exe 解析
+* text=auto eol=lf
+*.cmd text eol=crlf
+*.bat text eol=crlf

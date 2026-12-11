@@ -1,0 +1,3 @@
+- insert:
+    - id: notification-center
+      name: '@local/notification-center'
