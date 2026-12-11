@@ -1,9 +1,9 @@
 {
   "name": "@local/notification-center",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "private": true,
   "type": "module",
-  "description": "Desktop notification center for DSH: surfaces approval and question interruptions in a frame-wide top-layer card and plays a chime.",
+  "description": "Desktop notification center for DSH: surfaces approval and question interruptions and finished responses in a frame-wide top-layer card, plays a chime, and sends system notifications.",
   "exports": {
     ".": "./index.js",
     "./client": "./client.js",

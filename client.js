@@ -1,21 +1,38 @@
 /**
  * Browser half of the notification center.
  *
- * A reminder is raised whenever a Session gains a pending interaction that waits
- * for the user — an approval request, a structured question, or a plan review.
+ * Two families share the three channels:
+ * - an interruption: a Session gains a pending interaction that waits for the
+ *   user — an approval request, a structured question, or a plan review;
+ * - a completion: an Agent stops running, so one answer round has ended.
+ *
  * The signal is the public `uiSession.sessionStatus` snapshot, so the plugin
  * needs no waterfall seat and keeps working for Sessions the user is not
- * looking at.
+ * looking at. Running transitions are compared with the previous snapshot, and
+ * a completion is skipped when the same snapshot carries a pending interaction
+ * — that turn end is already announced by the interruption family.
  *
  * Channels:
  * - a frame-wide stack of cards at the top of the window; the Session already on
  *   screen never gets a card, entering a Session clears its cards, and a newer
- *   request stacks on top of the older ones;
- * - one chime per new request;
- * - one operating-system notification per request, only while the window does not
- *   have focus, so a user who walked away still notices.
+ *   event stacks on top of the older ones;
+ * - one chime per event family in a snapshot (several events arriving together
+ *   share one chime); interruptions keep the original rising notes, while a
+ *   finished answer plays the same three notes falling;
+ * - one operating-system notification per event, only while the window does not
+ *   have focus, so a user who walked away still notices. A completion that
+ *   happened in the foreground is not announced later when the user leaves:
+ *   the answer was already on screen.
  *
- * The three switches live in Settings -> Plugins -> Notification center.
+ * Switches:
+ * - three global channel switches (top-layer card, chime, system notification)
+ *   gate every family;
+ * - each family has its own three switches; a family switch is disabled while
+ *   its global switch is off, but its stored value is never rewritten;
+ * - the legacy `popup` / `sound` / `system` keys keep their old meaning and now
+ *   describe the interruption family, so existing profiles need no migration.
+ *   The global and completion keys are new and default to on, so a fresh
+ *   profile starts with every channel enabled for every family.
  */
 window.__ModuleLoader__.load({
   id: '@local/notification-center',
@@ -32,60 +49,134 @@ window.__ModuleLoader__.load({
       'kind.approval': '需要你的授权',
       'kind.question': '等待你的回答',
       'kind.plan-review': '计划等待审阅',
+      'kind.completion': '对话结束',
       'kind.generic': '有新的待处理请求',
       'sessionFallback': '未命名会话',
       'open': '打开会话',
       'dismiss': '忽略',
-      'overflow': '还有 {count} 个待处理',
-      'config.summary': '顶层卡片、提示音与系统通知',
-      'config.popup.label': '顶层卡片',
-      'config.popup.description': '会话等待处理时，在窗口顶部显示提醒卡片',
-      'config.sound.label': '提示音',
-      'config.sound.description': '每个新请求播放一次提示音',
-      'config.system.label': '系统通知',
-      'config.system.description': '窗口不在前台时发送 Windows 通知（静音，声音由提示音开关控制）',
+      'overflow': '还有 {count} 条提醒',
+      'completion.detail': '本轮回答已结束',
+      'config.summary': '全局与分类提醒开关',
       'config.loading': '正在读取配置…',
       'config.unavailable': '该条目没有可编辑的配置',
       'config.failed': '保存失败，请重试',
+      'config.listSeparator': '、',
+      'config.global.title': '总开关',
+      'config.global.description': '关闭某一通道后，所有类别都不再通过该通道提醒；下面各类别开关的值会保留。',
+      'config.global.popup.description': '所有类别共用的顶层卡片总开关',
+      'config.global.sound.description': '所有类别共用的提示音总开关',
+      'config.global.system.description': '所有类别共用的系统通知总开关',
+      'config.channel.popup.label': '顶层卡片',
+      'config.channel.sound.label': '提示音',
+      'config.channel.system.label': '系统通知',
+      'config.category.completion.title': '对话结束',
+      'config.category.completion.description': 'Agent 完成一轮回答后提醒。',
+      'config.category.completion.popup.description': '回答结束后显示顶层卡片（当前会话不弹卡片）',
+      'config.category.completion.sound.description': '每轮回答结束时播放一次提示音',
+      'config.category.completion.system.description': '窗口不在前台时，回答结束后发送系统通知',
+      'config.category.interrupt.title': '对话中断',
+      'config.category.interrupt.description': '工具授权、提问或计划审阅等待你处理时提醒。',
+      'config.category.interrupt.popup.description': '等待你处理时显示顶层卡片（当前会话不弹卡片）',
+      'config.category.interrupt.sound.description': '每个新的等待请求播放一次提示音',
+      'config.category.interrupt.system.description': '窗口不在前台时，为每个等待请求发送系统通知',
+      'config.category.suspended': '总开关已关闭：{channels}。这些开关暂时不可用，但保存的值不会被修改。',
     }
 
     const en = {
       'kind.approval': 'Approval needed',
       'kind.question': 'Your answer is needed',
       'kind.plan-review': 'Plan awaiting review',
+      'kind.completion': 'Response finished',
       'kind.generic': 'Action needed',
       'sessionFallback': 'Untitled session',
       'open': 'Open session',
       'dismiss': 'Dismiss',
-      'overflow': '{count} more waiting',
-      'config.summary': 'Top-layer cards, chime, and system notifications',
-      'config.popup.label': 'Top-layer card',
-      'config.popup.description': 'Show a reminder card at the top of the window while a session waits for you',
-      'config.sound.label': 'Chime',
-      'config.sound.description': 'Play one chime for each new request',
-      'config.system.label': 'System notification',
-      'config.system.description': 'Send a Windows notification while the window is in the background (silent; the chime switch owns the audio)',
+      'overflow': '{count} more reminders',
+      'completion.detail': 'The response has finished',
+      'config.summary': 'Global and per-category reminder switches',
       'config.loading': 'Reading configuration…',
       'config.unavailable': 'This entry has no editable configuration',
       'config.failed': 'Could not save; try again',
+      'config.listSeparator': ', ',
+      'config.global.title': 'Global switches',
+      'config.global.description': 'Turning a channel off stops every category from using it. The category switches below keep their saved values.',
+      'config.global.popup.description': 'Global top-layer card switch shared by every category',
+      'config.global.sound.description': 'Global chime switch shared by every category',
+      'config.global.system.description': 'Global system-notification switch shared by every category',
+      'config.channel.popup.label': 'Top-layer card',
+      'config.channel.sound.label': 'Chime',
+      'config.channel.system.label': 'System notification',
+      'config.category.completion.title': 'Response finished',
+      'config.category.completion.description': 'Remind me when the Agent finishes an answer round.',
+      'config.category.completion.popup.description': 'Show a card when an answer round ends (never for the session on screen)',
+      'config.category.completion.sound.description': 'Play one chime at the end of each answer round',
+      'config.category.completion.system.description': 'Send a system notification when an answer round ends while the window is in the background',
+      'config.category.interrupt.title': 'Interruptions',
+      'config.category.interrupt.description': 'Remind me when an approval, question, or plan review waits for me.',
+      'config.category.interrupt.popup.description': 'Show a card while a request waits for you (never for the session on screen)',
+      'config.category.interrupt.sound.description': 'Play one chime for each new waiting request',
+      'config.category.interrupt.system.description': 'Send a system notification for each waiting request while the window is in the background',
+      'config.category.suspended': 'Global switches are off: {channels}. These switches are unavailable, but their saved values are left unchanged.',
     }
 
-    const KIND_KEYS = new Set(['approval', 'question', 'plan-review'])
+    const KIND_KEYS = new Set(['approval', 'question', 'plan-review', 'completion'])
+    const CATEGORIES = ['global', 'interrupt', 'completion']
+    const CHANNELS = ['popup', 'sound', 'system']
+
+    /* ------------------------------------------------------------------ prefs */
+
+    /**
+     * Normalize the flat settings row into global / interruption / completion
+     * switches. A missing value means the schema default, which is on.
+     * @param {object | undefined} value raw form value, possibly incomplete.
+     */
+    function makePrefs(value) {
+      const source = value !== null && typeof value === 'object' ? value : undefined
+      const on = (key) => source === undefined || source[key] !== false
+      return Object.freeze({
+        global: Object.freeze({
+          popup: on('globalPopup'),
+          sound: on('globalSound'),
+          system: on('globalSystem'),
+        }),
+        interrupt: Object.freeze({
+          popup: on('popup'),
+          sound: on('sound'),
+          system: on('system'),
+        }),
+        completion: Object.freeze({
+          popup: on('completionPopup'),
+          sound: on('completionSound'),
+          system: on('completionSystem'),
+        }),
+      })
+    }
+
+    function samePrefs(left, right) {
+      return CATEGORIES.every(category => CHANNELS.every(channel => left[category][channel] === right[category][channel]))
+    }
+
+    /** One channel fires only when both its global switch and its family switch are on. */
+    function enabledFor(prefs, category, channel) {
+      return prefs.global[channel] === true && prefs[category][channel] === true
+    }
+
+    const DEFAULT_PREFS = makePrefs(undefined)
 
     /* ------------------------------------------------------------------ store */
 
     const listeners = new Set()
 
     /**
-     * `entries` holds one record per pending interaction, newest first, whether or
-     * not it currently renders a card. `mainId` is the Session on screen.
-     * @type {{ entries: readonly object[], mainId: string | undefined, pending: number, prefs: { popup: boolean, sound: boolean, system: boolean } }}
+     * `entries` holds one record per event, newest first, whether or not it
+     * currently renders a card. `mainId` is the Session on screen.
+     * @type {{ entries: readonly object[], mainId: string | undefined, pending: number, prefs: ReturnType<typeof makePrefs> }}
      */
     let state = Object.freeze({
       entries: Object.freeze([]),
       mainId: undefined,
       pending: 0,
-      prefs: Object.freeze({ popup: true, sound: true, system: true }),
+      prefs: DEFAULT_PREFS,
     })
 
     function emit() {
@@ -121,15 +212,24 @@ window.__ModuleLoader__.load({
 
     let audioContext
 
-    /** Play one short rising chime; best effort when the browser refuses audio. */
-    function chime() {
+    // The original three-note rising chime used for interruptions.
+    const RISING_NOTES = [[784, 0, 0.18], [1046.5, 0.16, 0.22], [1318.5, 0.32, 0.34]]
+    // The same notes in reverse for a finished answer, so the two families can be
+    // told apart by ear without changing the timbre.
+    const FALLING_NOTES = [[1318.5, 0, 0.18], [1046.5, 0.16, 0.22], [784, 0.32, 0.34]]
+
+    /**
+     * Play one short three-note chime; best effort when the browser refuses audio.
+     * @param {boolean} [falling] play the high-to-low answer-finished variant.
+     */
+    function chime(falling = false) {
       try {
         const Ctor = window.AudioContext || window.webkitAudioContext
         if (Ctor === undefined) return
         if (audioContext === undefined) audioContext = new Ctor()
         if (audioContext.state === 'suspended') void audioContext.resume().catch(() => {})
         const start = audioContext.currentTime + 0.02
-        const notes = [[784, 0, 0.18], [1046.5, 0.16, 0.22], [1318.5, 0.32, 0.34]]
+        const notes = falling ? FALLING_NOTES : RISING_NOTES
         for (const [frequency, offset, duration] of notes) {
           const oscillator = audioContext.createOscillator()
           const gain = audioContext.createGain()
@@ -177,6 +277,7 @@ div.nc-card {
   transition: transform 160ms ease, opacity 160ms ease;
 }
 .nc-icon { flex: none; margin-top: 1px; display: flex; color: var(--dsw-alias-state-warn-primary); }
+.nc-icon-success { color: var(--dsw-alias-state-success-primary); }
 .nc-main { flex: 1; min-width: 0; }
 .nc-title { font-weight: 600; }
 .nc-meta {
@@ -249,6 +350,11 @@ div.nc-card {
   pointer-events: none;
 }
 .nc-cfg { display: flex; flex-direction: column; }
+.nc-cfg-group { margin-top: 20px; }
+.nc-cfg-group:first-child { margin-top: 0; }
+.nc-cfg-group-title { font-size: 13px; font-weight: 600; color: var(--dsw-alias-label-primary); }
+.nc-cfg-group-desc { margin-top: 3px; font-size: 12px; line-height: 1.5; color: var(--dsw-alias-label-secondary); }
+.nc-cfg-hint { margin-top: 6px; padding: 0 2px; font-size: 12px; color: var(--dsw-alias-state-warn-primary); }
 .nc-cfg-row {
   display: flex;
   align-items: center;
@@ -256,7 +362,6 @@ div.nc-card {
   padding: 12px 2px;
   border-top: 1px solid var(--dsw-alias-border-l1);
 }
-.nc-cfg-row:first-child { border-top: none; }
 .nc-cfg-text { flex: 1; min-width: 0; }
 .nc-cfg-label { font-size: 13px; color: var(--dsw-alias-label-primary); }
 .nc-cfg-desc { margin-top: 2px; font-size: 12px; color: var(--dsw-alias-label-secondary); }
@@ -351,15 +456,41 @@ div.nc-card {
         return KIND_KEYS.has(kind) ? `kind.${kind}` : 'kind.generic'
       }
 
+      let eventSeq = 0
+
       function makeEntry(sessionId, interaction) {
+        const order = ++eventSeq
         return Object.freeze({
           id: `${sessionId}::${interaction.key}`,
+          order,
+          category: 'interrupt',
           sessionId,
           key: interaction.key,
           kind: typeof interaction.kind === 'string' ? interaction.kind : 'generic',
           toolName: typeof interaction.toolName === 'string' ? interaction.toolName : undefined,
           title: titleOf(sessionId),
           detail: detailOf(interaction),
+          dismissed: false,
+        })
+      }
+
+      function makeCompletionEntry(sessionId, hideCard) {
+        const order = ++eventSeq
+        return Object.freeze({
+          id: `${sessionId}::completion::${order}`,
+          order,
+          category: 'completion',
+          sessionId,
+          kind: 'completion',
+          toolName: undefined,
+          title: titleOf(sessionId),
+          detail: t('completion.detail'),
+          // The Session on screen already shows the answer; a card must not
+          // surface later just because the user switched to another Session.
+          card: !hideCard,
+          // A completion that happened in the foreground is not announced again
+          // when the user later leaves the window; the card was already visible.
+          background: !pageFocused(),
           dismissed: false,
         })
       }
@@ -390,6 +521,12 @@ div.nc-card {
 
       function closeAllSystemNotes() {
         for (const id of [...systemNotes.keys()]) closeSystemNote(id)
+      }
+
+      function closeSystemNotesWhere(predicate) {
+        for (const entry of [...state.entries]) {
+          if (predicate(entry)) closeSystemNote(entry.id)
+        }
       }
 
       /**
@@ -433,13 +570,17 @@ div.nc-card {
         }
       }
 
-      /** One OS notification per request, and only while the window is in the background. */
+      /** One OS notification per event, and only while the window is in the background. */
       function maybeSystemNote() {
-        if (!state.prefs.system || pageFocused()) return
+        if (pageFocused()) return
         let shown = 0
         for (const entry of state.entries) {
           if (shown >= 3) break
           if (entry.dismissed || systemNotified.has(entry.id)) continue
+          // A completion seen in the foreground is not worth announcing when the
+          // user later looks away.
+          if (entry.category === 'completion' && entry.background !== true) continue
+          if (!enabledFor(state.prefs, entry.category, 'system')) continue
           if (showSystemNote(entry)) {
             systemNotified.add(entry.id)
             shown += 1
@@ -472,14 +613,23 @@ div.nc-card {
       }
 
       let known = new Map()
+      let knownRunning = new Map()
 
       function syncStatus() {
         const snapshot = uiSession.sessionStatus.getSnapshot()
+        const list = sessions.list.getSnapshot()
         const pending = new Map()
+        const runningNow = new Map()
+        const completed = []
         for (const [sessionId, status] of snapshot) {
           const interaction = status.pendingInteraction
           if (interaction !== undefined && interaction !== null) pending.set(sessionId, interaction)
+          if (status.running === true || status.running === false) {
+            runningNow.set(sessionId, status.running)
+            if (status.running === false && knownRunning.get(sessionId) === true) completed.push(sessionId)
+          }
         }
+        knownRunning = runningNow
 
         const mainId = mainSessionId()
         // Entering a Session from elsewhere drops its cards for good; a request
@@ -488,23 +638,44 @@ div.nc-card {
         const entered = mainId !== undefined && state.mainId !== undefined && mainId !== state.mainId
 
         const kept = state.entries.filter((entry) => {
+          if (entry.category === 'completion') {
+            const status = snapshot.get(entry.sessionId)
+            if (status === undefined) return false
+            // A new turn or a pending interaction supersedes the finished one.
+            if (status.running === true) return false
+            if (status.pendingInteraction !== undefined && status.pendingInteraction !== null) return false
+            return !(entered && entry.sessionId === mainId)
+          }
           const interaction = pending.get(entry.sessionId)
           if (interaction === undefined || interaction.key !== entry.key) return false
           if (entered && entry.sessionId === mainId) return false
           return true
         })
 
-        // Every interaction this snapshot introduces, newest last in iteration.
+        // Every interaction this snapshot introduces.
         const additions = []
         for (const [sessionId, interaction] of pending) {
           if (known.get(sessionId) === interaction.key) continue
-          if (kept.some(entry => entry.sessionId === sessionId && entry.key === interaction.key)) continue
+          if (kept.some(entry => entry.category === 'interrupt' && entry.sessionId === sessionId && entry.key === interaction.key)) continue
           additions.push(makeEntry(sessionId, interaction))
         }
-        const entries = additions.length === 0
-          ? kept
-          : [...additions.reverse(), ...kept]
         known = new Map([...pending].map(([sessionId, interaction]) => [sessionId, interaction.key]))
+
+        // A turn that ended while the same snapshot still waits for the user is an
+        // interruption, not a completion; the interruption family announces it.
+        const completions = []
+        for (const sessionId of completed) {
+          if (pending.has(sessionId)) continue
+          const row = list.byId[sessionId]
+          // Subagent Sessions are not user-facing list rows of their own.
+          if (row === undefined || row.origin === 'subagent') continue
+          completions.push(makeCompletionEntry(sessionId, sessionId === mainId))
+        }
+
+        const fresh = [...additions, ...completions]
+        const entries = fresh.length === 0
+          ? kept
+          : [...fresh, ...kept].sort((left, right) => right.order - left.order)
 
         const live = new Set(entries.map(entry => entry.id))
         for (const id of [...systemNotified]) {
@@ -522,10 +693,9 @@ div.nc-card {
           pending: pending.size,
         })
 
-        if (additions.length > 0) {
-          if (state.prefs.sound) chime()
-          maybeSystemNote()
-        }
+        if (additions.length > 0 && enabledFor(state.prefs, 'interrupt', 'sound')) chime()
+        if (completions.length > 0 && enabledFor(state.prefs, 'completion', 'sound')) chime(true)
+        if (additions.length > 0 || completions.length > 0) maybeSystemNote()
       }
 
       ctx.effect(() => uiSession.sessionStatus.subscribe(syncStatus), 'notification-center: session status')
@@ -549,15 +719,14 @@ div.nc-card {
         const read = () => {
           const snapshot = form.getSnapshot()
           const value = snapshot.status === 'ready' && snapshot.value !== undefined ? snapshot.value : undefined
-          const prefs = Object.freeze({
-            popup: value === undefined || value.popup !== false,
-            sound: value === undefined || value.sound !== false,
-            system: value === undefined || value.system !== false,
-          })
-          if (prefs.popup === state.prefs.popup
-            && prefs.sound === state.prefs.sound
-            && prefs.system === state.prefs.system) return
-          if (!prefs.system) closeAllSystemNotes()
+          const prefs = makePrefs(value)
+          if (samePrefs(prefs, state.prefs)) return
+          if (!prefs.global.system) {
+            closeAllSystemNotes()
+          } else {
+            if (!prefs.interrupt.system) closeSystemNotesWhere(entry => entry.category === 'interrupt')
+            if (!prefs.completion.system) closeSystemNotesWhere(entry => entry.category === 'completion')
+          }
           setState({ prefs })
         }
         scope.effect(() => form.subscribe(read), 'notification-center: preference subscription')
@@ -581,6 +750,23 @@ div.nc-card {
         ])
       }
 
+      function checkIcon() {
+        return h('svg', {
+          viewBox: '0 0 24 24',
+          width: 18,
+          height: 18,
+          fill: 'none',
+          stroke: 'currentColor',
+          strokeWidth: 1.8,
+          strokeLinecap: 'round',
+          strokeLinejoin: 'round',
+          'aria-hidden': true,
+        }, [
+          h('circle', { key: 'ring', cx: 12, cy: 12, r: 9 }),
+          h('path', { key: 'check', d: 'm8.5 12 2.4 2.4 4.6-4.8' }),
+        ])
+      }
+
       function Card({ entry, index, stacked }) {
         const scrim = stacked && index > 0
         const style = scrim
@@ -595,13 +781,17 @@ div.nc-card {
               opacity: 0.94,
             }
           : { marginTop: index === 0 ? 0 : 8, position: 'relative', zIndex: 20 - index }
+        const completion = entry.category === 'completion'
         return h('div', {
           className: 'nc-card',
           style,
           'data-stacked': scrim ? '' : undefined,
           'aria-hidden': scrim ? true : undefined,
         }, [
-          h('div', { key: 'icon', className: 'nc-icon' }, icon()),
+          h('div', {
+            key: 'icon',
+            className: completion ? 'nc-icon nc-icon-success' : 'nc-icon',
+          }, completion ? checkIcon() : icon()),
           h('div', { key: 'main', className: 'nc-main' }, [
             h('div', { key: 'title', className: 'nc-title' }, t(kindKeyOf(entry.kind))),
             h('div', { key: 'meta', className: 'nc-meta' }, [
@@ -638,11 +828,13 @@ div.nc-card {
       function CardStack() {
         const current = React.useSyncExternalStore(subscribe, getState, getState)
         const [expanded, setExpanded] = React.useState(false)
-        const visible = current.prefs.popup
-          // The Session already on screen owns its own prompt; it never gets a card,
-          // and its OS notification remains the only background reminder.
-          ? current.entries.filter(entry => !entry.dismissed && entry.sessionId !== current.mainId)
-          : []
+        // The Session already on screen owns its own prompt; it never gets a card,
+        // and its OS notification remains the only background reminder.
+        const visible = current.entries.filter(entry =>
+          !entry.dismissed
+          && entry.card !== false
+          && entry.sessionId !== current.mainId
+          && enabledFor(current.prefs, entry.category, 'popup'))
         const cards = visible.slice(0, MAX_CARDS)
         const overflow = visible.length - cards.length
         React.useEffect(() => {
@@ -706,51 +898,97 @@ div.nc-card {
         ])
       }
 
+      function ConfigGroup({ title, description, hint, rows }) {
+        return h('section', { className: 'nc-cfg-group' }, [
+          h('div', { key: 'header' }, [
+            h('div', { key: 'title', className: 'nc-cfg-group-title' }, title),
+            description === undefined
+              ? null
+              : h('div', { key: 'description', className: 'nc-cfg-group-desc' }, description),
+          ]),
+          ...rows,
+          hint === undefined ? null : h('div', { key: 'hint', className: 'nc-cfg-hint' }, hint),
+        ])
+      }
+
       /**
        * The row page's form body. The Plugins page draws the title, icon, and
-       * breadcrumb itself, so this renders the three switches only.
+       * breadcrumb itself, so this renders the global switches and then one
+       * switch per channel for each notification family.
        */
       function RowConfig({ form, t: translate }) {
         const [failed, setFailed] = React.useState(false)
         const tr = translate
         if (form === undefined) return h('div', { className: 'nc-cfg-note' }, tr('config.unavailable'))
-        const state = form.state
-        if (state.status === 'loading') return h('div', { className: 'nc-cfg-note' }, tr('config.loading'))
-        if (state.status === 'unavailable') return h('div', { className: 'nc-cfg-note' }, tr('config.unavailable'))
-        const value = state.value ?? {}
-        const disabled = state.writable !== true
-        const submit = (field) => {
-          const next = value[field] === false
+        const formState = form.state
+        if (formState.status === 'loading') return h('div', { className: 'nc-cfg-note' }, tr('config.loading'))
+        if (formState.status === 'unavailable') return h('div', { className: 'nc-cfg-note' }, tr('config.unavailable'))
+        const value = formState.value ?? {}
+        const locked = formState.writable !== true
+        const global = {
+          popup: value.globalPopup !== false,
+          sound: value.globalSound !== false,
+          system: value.globalSystem !== false,
+        }
+        const submit = (field, next) => {
           setFailed(false)
-          form.mutate([{ op: 'set', path: [field], value: next }], state.revision).then(
+          form.mutate([{ op: 'set', path: [field], value: next }], formState.revision).then(
             (accepted) => { if (!accepted) setFailed(true) },
             () => { setFailed(true) },
           )
         }
+        const channelRow = (field, category, channel) => {
+          const checked = value[field] !== false
+          const disabled = locked || (category !== 'global' && !global[channel])
+          return h(ConfigRow, {
+            key: field,
+            label: tr(`config.channel.${channel}.label`),
+            description: tr(`config.${category}.${channel}.description`),
+            checked,
+            disabled,
+            onChange: () => { submit(field, !checked) },
+          })
+        }
+        const suspended = () => {
+          if (locked) return undefined
+          const off = CHANNELS.filter(channel => !global[channel])
+          if (off.length === 0) return undefined
+          return tr('config.category.suspended', {
+            channels: off.map(channel => tr(`config.channel.${channel}.label`)).join(tr('config.listSeparator')),
+          })
+        }
         return h('div', { className: 'nc-cfg' }, [
-          h(ConfigRow, {
-            key: 'popup',
-            label: tr('config.popup.label'),
-            description: tr('config.popup.description'),
-            checked: value.popup !== false,
-            disabled,
-            onChange: () => { submit('popup') },
+          h(ConfigGroup, {
+            key: 'global',
+            title: tr('config.global.title'),
+            description: tr('config.global.description'),
+            rows: [
+              channelRow('globalPopup', 'global', 'popup'),
+              channelRow('globalSound', 'global', 'sound'),
+              channelRow('globalSystem', 'global', 'system'),
+            ],
           }),
-          h(ConfigRow, {
-            key: 'sound',
-            label: tr('config.sound.label'),
-            description: tr('config.sound.description'),
-            checked: value.sound !== false,
-            disabled,
-            onChange: () => { submit('sound') },
+          h(ConfigGroup, {
+            key: 'completion',
+            title: tr('config.category.completion.title'),
+            description: tr('config.category.completion.description'),
+            hint: suspended(),
+            rows: [
+              channelRow('completionPopup', 'completion', 'popup'),
+              channelRow('completionSound', 'completion', 'sound'),
+              channelRow('completionSystem', 'completion', 'system'),
+            ],
           }),
-          h(ConfigRow, {
-            key: 'system',
-            label: tr('config.system.label'),
-            description: tr('config.system.description'),
-            checked: value.system !== false,
-            disabled,
-            onChange: () => { submit('system') },
+          h(ConfigGroup, {
+            key: 'interrupt',
+            title: tr('config.category.interrupt.title'),
+            description: tr('config.category.interrupt.description'),
+            hint: suspended(),
+            rows: [
+              channelRow('popup', 'interrupt', 'popup'),
+              channelRow('sound', 'interrupt', 'sound'),
+              channelRow('system', 'interrupt', 'system'),
+            ],
           }),
           failed ? h('div', { key: 'failed', className: 'nc-cfg-note' }, tr('config.failed')) : null,
         ])

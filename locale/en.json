@@ -1,7 +1,7 @@
 {
   "meta": {
     "title": "Notification center",
-    "description": "Raises a top-layer card and plays a chime when a session waits for your approval, answer, or plan review, and sends a system notification while the window is in the background.",
+    "description": "Raises a top-layer card and plays a chime when a session waits for your approval, answer, or plan review, and when the agent finishes an answer round; sends a system notification while the window is in the background. Global and per-category switches control each channel.",
     "detail": "docs/DETAIL.md"
   }
 }

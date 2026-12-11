@@ -14,9 +14,18 @@ DSH 版本 `0.2.2-rc.5`；升级后这些结论要重新核对。
 ## 挂起交互状态
 
 - `<DSH>/dsh-client-ui-session/src/client/index.ts`：`UiSession.sessionStatus` 是公开的 `HostObservable<ReadonlyMap<SessionId, SessionStatus>>`；`SessionStatus = { running, pendingInteraction, completionUnread }`。
+- `running` 是 `boolean | undefined`：`undefined` 表示还没拿到基线；由 `reconcileStatus()` 从会话列表行初始化，之后由 `ctx.remote.$on('api-session/status', ...)` 驱动。首次 `reconcileStatus()` 对已有的 `false` 不会产生 `completionUnread`。
+- `completionUnread` 只在「非主会话」观察到 `running → false` 时置位；进入主会话或重新运行时清除。因此它**不能**覆盖「用户正开着该会话但窗口在后台」的完成场景，插件的「对话结束」通知用 `running` 自己比较前后快照。
 - `SessionPendingInteractionBase = { key, kind, sessionId }`；审批的 `PendingApproval` 额外有 `toolName`、`callId`、`reason`、`displayReason`、`result`、`answer('allowed-once' | 'rejected')`（`dsh-client-ui-approval/src/client/contract/slots.ts`）。
 - 提问的 `PendingQuestion.kind` 为 `'question' | 'plan-review'`，有 `questions: AskUserQuestionItem[]`（`{ id, question, detail?, header?, options? }`），没有 `toolName`（`dsh-client-ui-user-questions/src/client/contract/slots.ts`、`dsh-user-questions/src/types.ts`）。
+- `SessionSummary`（`dsh-api-session-controller/src/types.ts`）有 `running`、`origin?: 'subagent'`、`parentSessionId?`；子会话的列表行带 `origin: 'subagent'`，插件据此跳过。
 - `ctx.sessions.scopeOf(ctx)` 读的是 scope 标签（`dsh-api-session-controller/src/client/scope.ts`），任何 agentId 都能解析，不依赖会话是否打开。
+
+## Agent 运行状态
+
+- `<DSH>/dsh-api-session-controller/src/index.ts`：`ctx.on('agent/status', ({ agent, status }) => ctx.emit('api-session/status', agent.id, status === 'running'))`。
+- `AgentStatus` 只有 `'idle' | 'running'`。`docs/agent-lifecycle.md` 的时序图：一次 `turn/start` 进入 running，`turn/end` 后回 idle；提问/授权等待期间 Driver 仍持有运行中的 turn，因此一轮结束（包括被取消）才是 running → false。
+- `api-session/status` 是 `emit` 模式的远程事件，客户端 `ui-session` 已在订阅并投影进 `sessionStatus`；插件不要重复订阅它。
 
 ## 审批请求的分发
 
